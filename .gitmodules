@@ -1,0 +1,12 @@
+[submodule "gsplat/cuda/csrc/third_party/glm"]
+	path = gsplat/cuda/csrc/third_party/glm
+	url = https://github.com/g-truc/glm.git
+	branch = master
+
+[submodule "Hierarchical-Localization"]
+	path = Hierarchical-Localization
+	url = https://github.com/cvg/Hierarchical-Localization.git
+
+[submodule "FastSAM"]
+	path = FastSAM
+	url = https://github.com/CASIA-LMC-Lab/FastSAM.git
