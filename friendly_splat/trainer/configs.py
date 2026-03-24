@@ -145,6 +145,8 @@ class EvalConfig:
     eval_every_n: int = 1000
     # Optional cap on evaluated images (None means full split).
     max_images: Optional[int] = None
+    # Whether to compute LPIPS. Disable this for fully offline evaluation (no pretrained backbone downloads).
+    compute_lpips: bool = True
     # LPIPS backbone for evaluation.
     lpips_net: Literal["alex", "vgg"] = "alex"
     # Metric implementation backend:
@@ -692,10 +694,11 @@ def validate_train_config(cfg: TrainConfig) -> None:
         raise ValueError(
             f"eval.max_images must be > 0 or None, got {cfg.eval.max_images}"
         )
-    if str(cfg.eval.lpips_net) not in ("alex", "vgg"):
-        raise ValueError(
-            f"eval.lpips_net must be 'alex' or 'vgg', got {cfg.eval.lpips_net!r}"
-        )
+    if bool(cfg.eval.compute_lpips):
+        if str(cfg.eval.lpips_net) not in ("alex", "vgg"):
+            raise ValueError(
+                f"eval.lpips_net must be 'alex' or 'vgg', got {cfg.eval.lpips_net!r}"
+            )
     if str(cfg.eval.split).strip().lower() == "train":
         raise ValueError(
             "eval.split must be a holdout split (e.g. 'test' or 'val'), not 'train'."

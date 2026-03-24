@@ -7,7 +7,7 @@ Step 0: 重建前准备（可选清理旧输出）
 Step 1: 从视频抽帧（可选；也支持直接给图片目录）
 Step 2: （可选）应用 mask（默认关闭）
 Step 3: HLOC 特征提取/匹配 + SfM 稀疏重建，导出 COLMAP 场景到 data_dir/
-Step 4: （可选）训练（同样留接口给你外部命令）
+Step 4: （可选）训练（默认开启）+ 评估（默认开启）
 
 输出目录约定（与 README 一致）：
   data_dir/
@@ -41,14 +41,20 @@ Step 3 SfM（等价于调用 fs-sfm）：
     --num-matched 50 \                                        # 默认 50
     --use-single-camera-mode True                             # 默认 True
 
-Step 4 3DGS 训练（等价于调用 fs-train，默认开启，可用 --no-train 关闭）：
+Step 4 3DGS 训练 + 评估（等价于调用 fs-train，默认开启，可用 --no-train 关闭）：
   fs-train \
     --io.data-dir <data_dir> \                                # required：包含 images/ 与 sparse/0
     --io.result-dir results \                                 # 默认 results
     --io.device cuda \                                        # 默认 cuda
     --io.seed 42 \                                            # 默认 42
-    --optim.max-steps 30000 \                                 # 默认 30000
-    --optim.sh-degree 3                                       # 默认 3
+    --io.export-splats \                                      # 导出 ply/sog（默认关闭，main.py 内会开启）
+    --io.export-format ply \                                  # 默认 ply
+    --io.export-steps <final_step> \                          # 建议等于 --optim.max-steps，只在最后导出一次
+    --io.save-ckpt \                                          # 保存 checkpoint（默认关闭，main.py 内会开启）
+    --io.save-steps <final_step> \                            # 建议等于 --optim.max-steps，只在最后保存一次
+    --eval.enable \                                           # 开启评估（默认关闭，main.py 内会开启）
+    --eval.eval-every-n 1 \                                   # 每步都评估（若只评最后一次设为 <final_step>）
+    --eval.compute-lpips                                      # 开启 LPIPS 评估（离线环境需提前缓存权重），关闭用 --eval.no-compute-lpips
 
 典型用法：
   python main.py --video /path/to.mp4 --data-dir /path/to/data --camera-model OPENCV
@@ -411,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
     run_status = "ok"
     run_error: str | None = None
     run_started_at = datetime.datetime.now().isoformat(timespec="seconds")
+    pipeline_completed = False
 
     def _record(stage: str, status: str, duration_s: float | None, detail: str = "") -> None:
         d = "" if duration_s is None else f"{duration_s:.3f}"
@@ -518,7 +525,6 @@ def main(argv: list[str] | None = None) -> int:
 
         if extracted_frames and start_idx <= 1 and bool(args.pause_after_extract):
             print(f"[main] Frames dir: {frames_dir}", flush=True)
-            _write_log()
             return 0
 
         sfm_input_dir = frames_dir
@@ -639,19 +645,43 @@ def main(argv: list[str] | None = None) -> int:
                 #   --io.device cuda \                               # default
                 #   --io.seed 42 \                                   # default
                 #   --optim.max-steps 30000 \                        # default
-                #   --optim.sh-degree 3                              # default
+                #   --optim.sh-degree 3 \                            # default
+                #   --eval.enable \                                  # 开启评估
+                #   --eval.eval-every-n 1 \                          # 每隔N步评估一次（1表示每步都评估）
+                #   --eval.compute-lpips                             # 开启LPIPS计算（离线需先下载权重），关闭用 --eval.no-compute-lpips
                 #
                 # 其他默认值见：friendly_splat/trainer/configs.py
                 _ensure_repo_root_on_syspath()
                 try:
                     from friendly_splat.train_app import main as train_main
+                    from friendly_splat.trainer.configs import IOConfig, TrainConfig
                 except Exception as e:
                     raise SystemExit(
                         f"Failed to import training entrypoint ({type(e).__name__}: {e}). "
                         "Install training deps, e.g. `pip install -e '.[train]'`."
                     )
 
-                train_argv = ["--io.data-dir", str(data_dir)]
+                default_train_cfg = TrainConfig(io=IOConfig(data_dir=str(data_dir)))
+                final_train_step = int(default_train_cfg.optim.max_steps)
+
+                train_argv = [
+                    "--io.data-dir",
+                    str(data_dir),
+                    "--io.result-dir",
+                    str(data_dir / "results"),
+                    "--io.export-splats",
+                    "--io.export-format",
+                    "ply",
+                    "--io.export-steps",
+                    str(final_train_step),
+                    "--io.save-ckpt",
+                    "--io.save-steps",
+                    str(final_train_step),
+                    "--eval.enable",
+                    "--eval.eval-every-n",
+                    "500",
+                    "--eval.compute-lpips",
+                ]
                 print(f"[main] 3DGS train argv: {shlex.join(train_argv)}", flush=True)
                 prev_argv = sys.argv
                 try:
@@ -664,13 +694,15 @@ def main(argv: list[str] | None = None) -> int:
             _record("train", "skipped", None, "disabled")
 
         print(f"[main] Done. Exported scene: {data_dir}", flush=True)
+        pipeline_completed = True
         return 0
     except Exception as e:
         run_status = "failed"
         run_error = f"{type(e).__name__}: {e}"
         raise
     finally:
-        _write_log()
+        if pipeline_completed and run_status == "ok":
+            _write_log()
 
 
 if __name__ == "__main__":

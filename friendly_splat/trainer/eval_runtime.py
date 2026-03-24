@@ -29,10 +29,10 @@ class EvalMetricBundle:
     # All callables expect RGB tensors in BCHW.
     psnr_bchw: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
     ssim_bchw: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
-    lpips_bchw: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+    lpips_bchw: Optional[Callable[[torch.Tensor, torch.Tensor], torch.Tensor]]
 
 
-_EVAL_METRICS: Dict[Tuple[str, str, str], EvalMetricBundle] = {}
+_EVAL_METRICS: Dict[Tuple[str, str, str, bool], EvalMetricBundle] = {}
 
 
 def _to_bchw(rgb_bhwc: torch.Tensor) -> torch.Tensor:
@@ -40,9 +40,9 @@ def _to_bchw(rgb_bhwc: torch.Tensor) -> torch.Tensor:
 
 
 def _get_eval_metrics(
-    *, device: torch.device, lpips_net: str, backend: str
+    *, device: torch.device, lpips_net: str, backend: str, compute_lpips: bool
 ) -> EvalMetricBundle:
-    key = (str(device), str(lpips_net), str(backend))
+    key = (str(device), str(lpips_net), str(backend), bool(compute_lpips))
     metrics = _EVAL_METRICS.get(key)
     if metrics is None:
         backend_s = str(backend)
@@ -51,7 +51,6 @@ def _get_eval_metrics(
                 PeakSignalNoiseRatio,
                 StructuralSimilarityIndexMeasure,
             )
-            from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 
             psnr_module: torch.nn.Module = (
                 PeakSignalNoiseRatio(data_range=1.0).to(device).eval()
@@ -66,55 +65,60 @@ def _get_eval_metrics(
             for param in ssim_module.parameters():
                 param.requires_grad_(False)
 
-            # LPIPS: torchmetrics wrapper; keep common 3DGS convention.
-            if str(lpips_net) not in ("alex", "vgg"):
-                raise ValueError(
-                    f"lpips_net must be 'alex' or 'vgg', got {lpips_net!r}"
-                )
-            normalize = bool(str(lpips_net) == "alex")
-            import warnings
-
-            with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore",
-                    message=r"The parameter 'pretrained' is deprecated since 0\.13.*",
-                    category=UserWarning,
-                    module=r"torchvision\.models\._utils",
-                )
-                warnings.filterwarnings(
-                    "ignore",
-                    message=r"Arguments other than a weight enum or `None` for 'weights'.*",
-                    category=UserWarning,
-                    module=r"torchvision\.models\._utils",
-                )
-                warnings.filterwarnings(
-                    "ignore",
-                    message=r"You are using `torch\.load` with `weights_only=False`.*",
-                    category=FutureWarning,
-                    module=r"torchmetrics\.functional\.image\.lpips",
-                )
-                lpips_module: torch.nn.Module = (
-                    LearnedPerceptualImagePatchSimilarity(
-                        net_type=str(lpips_net), normalize=normalize
-                    )
-                    .to(device)
-                    .eval()
-                )
-            for param in lpips_module.parameters():
-                param.requires_grad_(False)
-
             psnr_bchw = psnr_module
             ssim_bchw = ssim_module
-            lpips_bchw = lpips_module
-        elif backend_s == "inria":
-            from friendly_splat.utils.lpipsPyTorch.modules.lpips import LPIPS
+            lpips_bchw = None
+            if bool(compute_lpips):
+                from torchmetrics.image.lpip import (
+                    LearnedPerceptualImagePatchSimilarity,
+                )
 
-            # Inria evaluation scripts typically use vgg LPIPS.
-            lpips_module = (
-                LPIPS(net_type=str(lpips_net), version="0.1").to(device).eval()
-            )
-            for param in lpips_module.parameters():
-                param.requires_grad_(False)
+                if str(lpips_net) not in ("alex", "vgg"):
+                    raise ValueError(
+                        f"lpips_net must be 'alex' or 'vgg', got {lpips_net!r}"
+                    )
+                normalize = bool(str(lpips_net) == "alex")
+                import warnings
+
+                with warnings.catch_warnings():
+                    warnings.filterwarnings(
+                        "ignore",
+                        message=r"The parameter 'pretrained' is deprecated since 0\.13.*",
+                        category=UserWarning,
+                        module=r"torchvision\.models\._utils",
+                    )
+                    warnings.filterwarnings(
+                        "ignore",
+                        message=r"Arguments other than a weight enum or `None` for 'weights'.*",
+                        category=UserWarning,
+                        module=r"torchvision\.models\._utils",
+                    )
+                    warnings.filterwarnings(
+                        "ignore",
+                        message=r"You are using `torch\.load` with `weights_only=False`.*",
+                        category=FutureWarning,
+                        module=r"torchmetrics\.functional\.image\.lpips",
+                    )
+                    lpips_module: torch.nn.Module = (
+                        LearnedPerceptualImagePatchSimilarity(
+                            net_type=str(lpips_net), normalize=normalize
+                        )
+                        .to(device)
+                        .eval()
+                    )
+                for param in lpips_module.parameters():
+                    param.requires_grad_(False)
+                lpips_bchw = lpips_module
+        elif backend_s == "inria":
+            lpips_module = None
+            if bool(compute_lpips):
+                from friendly_splat.utils.lpipsPyTorch.modules.lpips import LPIPS
+
+                lpips_module = (
+                    LPIPS(net_type=str(lpips_net), version="0.1").to(device).eval()
+                )
+                for param in lpips_module.parameters():
+                    param.requires_grad_(False)
 
             window_size = 11
             base_window = create_inria_ssim_window(
@@ -136,6 +140,7 @@ def _get_eval_metrics(
             def lpips_bchw(
                 pred_rgb_bchw: torch.Tensor, gt_rgb_bchw: torch.Tensor
             ) -> torch.Tensor:
+                assert lpips_module is not None
                 return lpips_module(pred_rgb_bchw, gt_rgb_bchw).mean()
 
         else:
@@ -146,7 +151,7 @@ def _get_eval_metrics(
         metrics = EvalMetricBundle(
             psnr_bchw=psnr_bchw,
             ssim_bchw=ssim_bchw,
-            lpips_bchw=lpips_bchw,
+            lpips_bchw=lpips_bchw if bool(compute_lpips) else None,
         )
         _EVAL_METRICS[key] = metrics
     return metrics
@@ -158,7 +163,8 @@ class EvalOutput:
 
 
 def build_eval_summary(*, eval_step: int, stats: Mapping[str, object]) -> str:
-    lpips_suffix = f" lpips={float(stats['lpips']):.4f}"
+    lpips = stats.get("lpips")
+    lpips_suffix = "" if lpips is None else f" lpips={float(lpips):.4f}"
     cc_suffix = ""
     cc_psnr = stats.get("cc_psnr")
     cc_ssim = stats.get("cc_ssim")
@@ -238,16 +244,17 @@ def run_evaluation(
         device=gaussian_model.device,
         lpips_net=str(cfg.eval.lpips_net),
         backend=str(cfg.eval.metrics_backend),
+        compute_lpips=bool(cfg.eval.compute_lpips),
     )
 
     # Keep accumulators on device to avoid per-batch `.item()` sync stalls.
     device = gaussian_model.device
     total_psnr = torch.zeros((), device=device)
     total_ssim = torch.zeros((), device=device)
-    total_lpips = torch.zeros((), device=device)
+    total_lpips = torch.zeros((), device=device) if eval_metrics.lpips_bchw is not None else None
     total_cc_psnr = torch.zeros((), device=device)
     total_cc_ssim = torch.zeros((), device=device)
-    total_cc_lpips = torch.zeros((), device=device)
+    total_cc_lpips = torch.zeros((), device=device) if eval_metrics.lpips_bchw is not None else None
     total_images = 0
     compute_cc_metrics = bool(cfg.eval.compute_cc_metrics)
 
@@ -301,7 +308,8 @@ def run_evaluation(
         weight = float(batch_size)
         total_psnr += eval_metrics.psnr_bchw(pred_rgb_bchw, target_rgb_bchw) * weight
         total_ssim += eval_metrics.ssim_bchw(pred_rgb_bchw, target_rgb_bchw) * weight
-        total_lpips += eval_metrics.lpips_bchw(pred_rgb_bchw, target_rgb_bchw) * weight
+        if total_lpips is not None and eval_metrics.lpips_bchw is not None:
+            total_lpips += eval_metrics.lpips_bchw(pred_rgb_bchw, target_rgb_bchw) * weight
         if compute_cc_metrics:
             # Color-corrected metrics: solve a per-image photometric warp (heavier).
             cc_pred_rgb = color_correct(pred_rgb, target_rgb)
@@ -312,9 +320,10 @@ def run_evaluation(
             total_cc_ssim += (
                 eval_metrics.ssim_bchw(cc_pred_rgb_bchw, target_rgb_bchw) * weight
             )
-            total_cc_lpips += (
-                eval_metrics.lpips_bchw(cc_pred_rgb_bchw, target_rgb_bchw) * weight
-            )
+            if total_cc_lpips is not None and eval_metrics.lpips_bchw is not None:
+                total_cc_lpips += (
+                    eval_metrics.lpips_bchw(cc_pred_rgb_bchw, target_rgb_bchw) * weight
+                )
         total_images += int(batch_size)
 
     if device.type == "cuda":
@@ -329,7 +338,6 @@ def run_evaluation(
     backend = str(cfg.eval.metrics_backend)
     psnr_v = float((total_psnr / float(total_images)).item())
     ssim_v = float((total_ssim / float(total_images)).item())
-    lpips_v = float((total_lpips / float(total_images)).item())
 
     stats: Dict[str, float | int | str] = {
         "step": int(step),
@@ -337,17 +345,18 @@ def run_evaluation(
         "metrics_backend": backend,
         "psnr": psnr_v,
         "ssim": ssim_v,
-        "lpips": lpips_v,
         "seconds_per_image": float(elapsed / float(total_images)),
         "num_eval_images": int(total_images),
         "num_gaussians": int(gaussian_model.num_gaussians),
         "active_sh_degree": int(active_sh_degree),
     }
+    if total_lpips is not None:
+        stats["lpips"] = float((total_lpips / float(total_images)).item())
     if compute_cc_metrics:
         cc_psnr_v = float((total_cc_psnr / float(total_images)).item())
         cc_ssim_v = float((total_cc_ssim / float(total_images)).item())
-        cc_lpips_v = float((total_cc_lpips / float(total_images)).item())
         stats["cc_psnr"] = cc_psnr_v
         stats["cc_ssim"] = cc_ssim_v
-        stats["cc_lpips"] = cc_lpips_v
+        if total_cc_lpips is not None:
+            stats["cc_lpips"] = float((total_cc_lpips / float(total_images)).item())
     return EvalOutput(stats=stats)
