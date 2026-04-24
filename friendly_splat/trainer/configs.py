@@ -389,15 +389,15 @@ class HardPruneConfig:
 
     # First (1-based) training step at which hard pruning is allowed.
     # For policy="uniform_to_budget", must satisfy start_step > strategy.refine_stop_iter.
-    start_step: int = 15_001
+    start_step: int = 12_001
     # Final target count for policy="uniform_to_budget" only.
     # Ignored when policy="fixed_percent".
     final_budget: int = 1_000_000
     # Run hard pruning every N (1-based) training steps, anchored at `start_step`.
-    # Example: start_step=1000, every_n=2500 -> 1000, 3500, 6000, ...
-    every_n: int = 2500
+    # Example: start_step=1000, every_n=2000 -> 1000, 3000, 5000, ...
+    every_n: int = 2000
     # Last (1-based) training step to allow pruning (inclusive).
-    stop_step: int = 25000
+    stop_step: int = 20000
 
     # Scoring controls (trade accuracy for speed).
     # Use at most this many training views per pruning event (None means use all train views).

@@ -5,9 +5,8 @@ FriendlySplat 一键流程入口（按你最初 main.py 的 Step 0~4 注释补�
 
 Step 0: 重建前准备（可选清理旧输出）
 Step 1: 从视频抽帧（可选；也支持直接给图片目录）
-Step 2: （可选）应用 mask（默认关闭）
-Step 3: HLOC 特征提取/匹配 + SfM 稀疏重建，导出 COLMAP 场景到 data_dir/
-Step 4: （可选）训练（默认开启）+ 评估（默认开启）
+Step 2: HLOC 特征提取/匹配 + SfM 稀疏重建，导出 COLMAP 场景到 data_dir/
+Step 3: （可选）训练（默认开启）+ 评估（默认开启）
 
 输出目录约定（与 README 一致）：
   data_dir/
@@ -21,46 +20,39 @@ Step 1 抽帧（当输入为 --video 时）：
     --target-frames 150 \                                    # 默认 150
     --blur-threshold 30.0 \                                  # 默认 30.0
     --min-interval-s 0.5 --max-interval-s 2.0 \              # 默认 0.5/2.0
-    --resize-max 1600                                        # 默认 1600
+    --resize-max 1600 \                                      # 默认 1600
+    --stereo-side both                                       # 双目拆分: both/left/right/none（默认 both）
 
-Step 2 掩码（可选，默认关闭）：
-  python main.py --enable-masks \                             # 开启掩码应用
-    --sfm-mask-dir manual/masks \                             # 默认 manual/masks（相对 data_dir）
-    --sfm-mask-mode keep \                                    # 默认 keep
-    --sfm-mask-output-dir _sfm_masked_images                  # 默认 _sfm_masked_images（相对 data_dir）
-
-Step 3 SfM（等价于调用 fs-sfm）：
+Step 2 SfM（等价于调用 fs-sfm）：
   fs-sfm \
-    --input-image-dir <frames_or_masked_dir> \                # frames_dir 或 _sfm_masked_images
-    --output-dir <data_dir> \                                 # SfM 输出目录
-    --camera-model OPENCV \                                   # 默认 OPENCV
-    --matching-method sequential \                            # 默认 sequential
-    --feature-type superpoint_aachen \                        # 默认 superpoint_aachen
-    --matcher-type superpoint+lightglue \                     # 默认 superpoint+lightglue
-    --retrieval-type megaloc \                                # 默认 megaloc
-    --num-matched 50 \                                        # 默认 50
-    --use-single-camera-mode True                             # 默认 True
+    --input-image-dir <frames_dir> \                         # frames_dir
+    --output-dir <data_dir> \                                # SfM 输出目录
+    --camera-model OPENCV \                                  # 默认 OPENCV
+    --matching-method sequential \                           # 默认 sequential
+    --feature-type superpoint_aachen \                       # 默认 superpoint_aachen
+    --matcher-type superpoint+lightglue \                    # 默认 superpoint+lightglue
+    --retrieval-type megaloc \                               # 默认 megaloc
+    --num-matched 50 \                                       # 默认 50
+    --use-single-camera-mode True                            # 默认 True
 
-Step 4 3DGS 训练 + 评估（等价于调用 fs-train，默认开启，可用 --no-train 关闭）：
+Step 3 3DGS 训练 + 评估（等价于调用 fs-train，默认开启，可用 --no-train 关闭）：
   fs-train \
-    --io.data-dir <data_dir> \                                # required：包含 images/ 与 sparse/0
-    --io.result-dir results \                                 # 默认 results
-    --io.device cuda \                                        # 默认 cuda
-    --io.seed 42 \                                            # 默认 42
-    --io.export-splats \                                      # 导出 ply/sog（默认关闭，main.py 内会开启）
-    --io.export-format ply \                                  # 默认 ply
-    --io.export-steps <final_step> \                          # 建议等于 --optim.max-steps，只在最后导出一次
-    --io.save-ckpt \                                          # 保存 checkpoint（默认关闭，main.py 内会开启）
-    --io.save-steps <final_step> \                            # 建议等于 --optim.max-steps，只在最后保存一次
-    --eval.enable \                                           # 开启评估（默认关闭，main.py 内会开启）
-    --eval.eval-every-n 1 \                                   # 每步都评估（若只评最后一次设为 <final_step>）
-    --eval.compute-lpips                                      # 开启 LPIPS 评估（离线环境需提前缓存权重），关闭用 --eval.no-compute-lpips
+    --io.data-dir <data_dir> \                               # required：包含 images/ 与 sparse/0
+    --io.result-dir results \                                # 默认 results
+    --optim.max-steps 15000 \                                # 默认 15000
+    --hard_prune.enable \                                    # 开启硬剪枝（12001步后开始）
+    --hard_prune.start-step 12001 \                          # 从 12001 步开始剪枝
+    --strategy.refine-stop-iter 10000                        # densification 在 10000 步停止
 
 典型用法：
   python main.py --video /path/to.mp4 --data-dir /path/to/data --camera-model OPENCV
+  python main.py --video /path/to.mp4 --data-dir /path/to/data --stereo-side left   # 仅左相机
   python main.py --input-image-dir /path/to/frames --data-dir /path/to/data --camera-model OPENCV
 
 默认会清理上次图片/重建缓存；如需保留，添加 --no-overwrite。
+
+训练指令：python main.py
+如果训练完成后需要查看结果，直接命令行输入 fs-view --result-dir ./workspace/data/results 即可
 """
 
 import argparse
@@ -74,10 +66,8 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_VIDEO_PATH = Path("./workspace/data/video/lab_test1.mp4")
+DEFAULT_VIDEO_PATH = Path("./workspace/data/video/zhiyuan1.webm")
 DEFAULT_DATA_DIR = Path("./workspace/data")
-DEFAULT_SFM_MASKED_IMAGES_DIR_REL = Path("_sfm_masked_images")
-DEFAULT_MANUAL_MASK_DIR_REL = Path("manual/masks")
 
 
 def _ensure_repo_root_on_syspath() -> None:
@@ -121,8 +111,13 @@ def _prepare_outputs(
     # - frames_dir 是 Step 1 抽帧输出目录（仅当输入是 video 时才会清理）
     data_dir.mkdir(parents=True, exist_ok=True)
     if overwrite:
-        for rel in ("images", "sparse", "_sfm_work", "stereo"):
+        # 清理 SfM 的输出与中间文件
+        for rel in ("sparse", "_sfm_work", "stereo"):
             _safe_rmtree(data_dir / rel)
+        # 清理所有图片目录（images, images_2, images_4 等）
+        for p in data_dir.glob("images*"):
+            if p.is_dir():
+                _safe_rmtree(p)
     if frames_dir is not None:
         frames_dir.mkdir(parents=True, exist_ok=True)
         if overwrite:
@@ -161,7 +156,7 @@ def _build_parser() -> argparse.ArgumentParser:
     from tools.sfm.hloc_utils import CameraModel
 
     parser = argparse.ArgumentParser(
-        description="FriendlySplat end-to-end pipeline: (optional) video -> frames -> (optional) masks -> SfM."
+        description="FriendlySplat end-to-end pipeline: (optional) video -> frames -> SfM."
     )
 
     pipeline = parser.add_argument_group("Pipeline")
@@ -169,7 +164,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--start-from",
         type=str,
         default="prepare",
-        choices=["prepare", "extract", "mask", "sfm", "train"],
+        choices=["prepare", "extract", "sfm", "train"],
         help="指定从哪个阶段开始执行，并复用之前的输出。",
     )
     pipeline.add_argument(
@@ -197,56 +192,50 @@ def _build_parser() -> argparse.ArgumentParser:
     io.add_argument("--video", type=Path, default=None)
     io.add_argument("--input-image-dir", type=Path, default=None)
     io.add_argument("--frames-dir", type=Path, default=None)
+    io.add_argument(
+        "--data-downscale",
+        type=float,
+        default=2.0,
+        help="3DGS 训练时的图片缩放倍数（1.0表示原图；2.0表示宽/高各减半，显存减为1/4）。建议 8GB 显存设为 2.0 或更高。",
+    )
+    io.add_argument(
+        "--train-steps",
+        type=int,
+        default=15000,
+        help="3DGS 训练的总迭代步数（默认 15000）。步数越多质量通常越好，但耗时更长。",
+    )
+    io.add_argument(
+        "--max-gaussians",
+        type=int,
+        default=500000,
+        help="限制高斯球的最大数量（默认 500,000）。降低此值可以显著减少显存占用并提升训练速度，但可能损失细节。",
+    )
     parser.set_defaults(overwrite=None)
 
     extract = parser.add_argument_group("Frame Extraction (Step 1)")
-    extract.add_argument("--target-frames", type=int, default=150)
+    extract.add_argument("--target-frames", type=int, default=100)
     extract.add_argument("--blur-threshold", type=float, default=30.0)
     extract.add_argument("--min-interval-s", type=float, default=0.5)
     extract.add_argument("--max-interval-s", type=float, default=2.0)
     extract.add_argument("--resize-max", type=int, default=1600)
     extract.add_argument(
-        "--pause-after-extract",
-        action="store_true",
-        help="抽帧完成后直接退出，便于你用本地 GUI 手工做 mask。",
-    )
-
-    mask = parser.add_argument_group("Masks (Step 2, optional)")
-    mask.add_argument(
-        "--enable-masks",
-        action="store_true",
-        help="启用 Step 2 掩码应用（默认关闭）。",
-    )
-    mask.add_argument(
-        "--mask-cmd",
+        "--stereo-side",
         type=str,
-        default=None,
+        default="left",
+        choices=["none", "left", "right", "both"],
         help=(
-            "可选：外部 mask 生成命令。会注入环境变量："
-            "FS_INPUT_DIR=输入图片目录，FS_DATA_DIR=data_dir。"
+            "双目视频拆分模式（视频左半=左相机，右半=右相机）："
+            " 'left' 仅保存左相机；'right' 仅保存右相机；"
+            " 'both' 同时保存左右两路（默认）；'none' 不裁切。"
         ),
     )
-    mask.add_argument(
-        "--sfm-mask-dir",
-        type=Path,
-        default=DEFAULT_MANUAL_MASK_DIR_REL,
-        help="SfM 前应用的掩码目录（与图片同名的 .png/.jpg/.npy）。只对存在 mask 的图片生效。",
-    )
-    mask.add_argument(
-        "--sfm-mask-mode",
-        type=str,
-        default="keep",
-        choices=["erase", "keep"],
-        help="erase: mask>0 的像素置黑；keep: 只保留 mask>0 的像素。",
-    )
-    mask.add_argument(
-        "--sfm-mask-output-dir",
-        type=Path,
-        default=DEFAULT_SFM_MASKED_IMAGES_DIR_REL,
-        help="遮罩后图片输出目录（默认 data_dir/_sfm_masked_images）。",
+    extract.add_argument(
+        "--pause-after-extract",
+        action="store_true",
+        help="抽帧完成后直接退出，便于你用本地 GUI 手工查看。",
     )
 
-    sfm = parser.add_argument_group("SfM / HLOC (Step 3)")
+    sfm = parser.add_argument_group("SfM / HLOC (Step 2)")
     sfm.add_argument(
         "--camera-model",
         type=str,
@@ -305,101 +294,11 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _apply_sfm_masks_partial(
-    *,
-    image_dir: Path,
-    mask_dir: Path,
-    output_dir: Path,
-    mode: str,
-    overwrite: bool,
-) -> Path:
-    try:
-        import cv2
-    except Exception as e:
-        raise SystemExit(
-            f"Missing dependency for mask application: opencv-python ({type(e).__name__}: {e})"
-        )
-    try:
-        import numpy as np
-    except Exception as e:
-        raise SystemExit(
-            f"Missing dependency for mask application: numpy ({type(e).__name__}: {e})"
-        )
-
-    if not image_dir.is_dir():
-        raise RuntimeError(f"image_dir is not a directory: {image_dir}")
-    if not mask_dir.is_dir():
-        raise RuntimeError(f"mask_dir is not a directory: {mask_dir}")
-
-    if output_dir.exists():
-        if not overwrite:
-            raise FileExistsError(f"Masked image dir exists (use overwrite): {output_dir}")
-        shutil.rmtree(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
-    mask_exts = [".png", ".jpg", ".jpeg", ".npy"]
-
-    image_paths = sorted([p for p in image_dir.iterdir() if p.is_file() and p.suffix.lower() in image_exts])
-    if not image_paths:
-        raise RuntimeError(f"No images found in {image_dir}")
-
-    def find_mask_path(stem: str) -> Path | None:
-        for ext in mask_exts:
-            p = mask_dir / f"{stem}{ext}"
-            if p.exists():
-                return p
-        for p in mask_dir.glob(f"{stem}.*"):
-            if p.suffix.lower() in set(mask_exts):
-                return p
-        return None
-
-    for img_path in image_paths:
-        mask_path = find_mask_path(img_path.stem)
-        if mask_path is None:
-            shutil.copy2(img_path, output_dir / img_path.name)
-            continue
-
-        img = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
-        if img is None:
-            raise RuntimeError(f"Cannot read image: {img_path}")
-        h, w = img.shape[:2]
-
-        if mask_path.suffix.lower() == ".npy":
-            mask = np.load(str(mask_path))
-            if mask.ndim >= 3:
-                mask = mask[..., 0]
-        else:
-            mask = cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
-            if mask is None:
-                raise RuntimeError(f"Cannot read mask: {mask_path}")
-            if mask.ndim >= 3:
-                mask = mask[..., 0]
-
-        if mask.shape[0] != h or mask.shape[1] != w:
-            raise RuntimeError(
-                f"Mask resolution mismatch for {img_path.name}: image={w}x{h}, mask={mask.shape[1]}x{mask.shape[0]}"
-            )
-
-        m = mask.astype(np.uint8)
-        if mode == "erase":
-            img[m > 0] = 0
-        elif mode == "keep":
-            img[m == 0] = 0
-        else:
-            raise ValueError(f"Unknown mode: {mode!r}")
-
-        out_path = output_dir / img_path.name
-        cv2.imwrite(str(out_path), img)
-
-    return output_dir
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    stage_to_idx = {"prepare": 0, "extract": 1, "mask": 2, "sfm": 3, "train": 4}
+    stage_to_idx = {"prepare": 0, "extract": 1, "sfm": 2, "train": 3}
     start_from = str(args.start_from)
     start_idx = stage_to_idx.get(start_from, 0)
     if args.overwrite is None:
@@ -511,7 +410,8 @@ def main(argv: list[str] | None = None) -> int:
                     blur_threshold=float(args.blur_threshold),
                     min_interval_s=float(args.min_interval_s),
                     max_interval_s=float(args.max_interval_s),
-                    resize_max=int(args.resize_max) if args.resize_max is not None else None,
+                    resize_max=int(args.resize_max),
+                    stereo_side=str(args.stereo_side),
                 )
                 _record("extract", "ok", time.perf_counter() - t0)
             else:
@@ -528,57 +428,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         sfm_input_dir = frames_dir
-        t0 = time.perf_counter()
-        if bool(args.enable_masks):
-            sfm_mask_dir_arg: Path = args.sfm_mask_dir.expanduser()
-            sfm_mask_dir = (
-                (data_dir / sfm_mask_dir_arg).resolve()
-                if not sfm_mask_dir_arg.is_absolute()
-                else sfm_mask_dir_arg.resolve()
-            )
-            masked_dir_arg: Path = args.sfm_mask_output_dir.expanduser()
-            masked_dir = (
-                (data_dir / masked_dir_arg).resolve()
-                if not masked_dir_arg.is_absolute()
-                else masked_dir_arg.resolve()
-            )
-            if start_idx <= 2:
-                if args.mask_cmd:
-                    env = os.environ.copy()
-                    env["FS_INPUT_DIR"] = str(frames_dir)
-                    env["FS_DATA_DIR"] = str(data_dir)
-                    _run_shell(args.mask_cmd, env=env)
-
-                sfm_mask_dir.mkdir(parents=True, exist_ok=True)
-                has_any_mask = any(p.is_file() for p in sfm_mask_dir.iterdir())
-                if has_any_mask:
-                    sfm_input_dir = _apply_sfm_masks_partial(
-                        image_dir=frames_dir,
-                        mask_dir=sfm_mask_dir,
-                        output_dir=masked_dir,
-                        mode=str(args.sfm_mask_mode),
-                        overwrite=bool(overwrite),
-                    )
-                    print(f"[main] Using masked images: {sfm_input_dir}", flush=True)
-                    _record("mask", "ok", time.perf_counter() - t0, f"masked_dir={masked_dir}")
-                else:
-                    print(
-                        f"[main] Masks enabled but none found, using original images: {sfm_input_dir}",
-                        flush=True,
-                    )
-                    _record("mask", "ok", time.perf_counter() - t0, "enabled but no masks found")
-            else:
-                if _dir_has_images(masked_dir):
-                    sfm_input_dir = masked_dir
-                    print(f"[main] Reusing masked images: {sfm_input_dir}", flush=True)
-                    _record("mask", "skipped", None, f"reuse masked_dir={masked_dir}")
-                else:
-                    _record("mask", "skipped", None, "enabled but no masked images to reuse")
-        else:
-            _record("mask", "skipped", None, "disabled")
 
         t0 = time.perf_counter()
-        if start_idx <= 3:
+        if start_idx <= 2:
             _ensure_repo_root_on_syspath()
             _require_modules(
                 ["pycolmap", "hloc"],
@@ -624,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
 
         t0 = time.perf_counter()
         if bool(args.train):
-            if start_idx == 4:
+            if start_idx == 3:
                 if not (data_dir / "images").is_dir() or not (data_dir / "sparse" / "0").is_dir():
                     raise SystemExit(
                         f"--start-from {start_from!r} requires an existing COLMAP export under: {data_dir}"
@@ -654,15 +506,13 @@ def main(argv: list[str] | None = None) -> int:
                 _ensure_repo_root_on_syspath()
                 try:
                     from friendly_splat.train_app import main as train_main
-                    from friendly_splat.trainer.configs import IOConfig, TrainConfig
                 except Exception as e:
                     raise SystemExit(
                         f"Failed to import training entrypoint ({type(e).__name__}: {e}). "
                         "Install training deps, e.g. `pip install -e '.[train]'`."
                     )
 
-                default_train_cfg = TrainConfig(io=IOConfig(data_dir=str(data_dir)))
-                final_train_step = int(default_train_cfg.optim.max_steps)
+                final_train_step = int(args.train_steps)
 
                 train_argv = [
                     "--io.data-dir",
@@ -677,10 +527,27 @@ def main(argv: list[str] | None = None) -> int:
                     "--io.save-ckpt",
                     "--io.save-steps",
                     str(final_train_step),
-                    "--eval.enable",
-                    "--eval.eval-every-n",
-                    "500",
-                    "--eval.compute-lpips",
+                    "--optim.max-steps",
+                    str(final_train_step),
+                    "--data.data-factor",
+                    str(float(args.data_downscale)),
+                    "--strategy.densification-budget",
+                    str(int(args.max_gaussians)),
+                    "--strategy.mcmc-cap-max",
+                    str(int(args.max_gaussians)),
+                    "--strategy.refine-stop-iter",
+                    "10000",
+                    "--gns.final-budget",
+                    str(int(args.max_gaussians)),
+                    "--hard_prune.enable",
+                    "--hard_prune.start-step",
+                    "12001",
+                    "--hard_prune.stop-step",
+                    str(final_train_step),
+                    "--hard_prune.final-budget",
+                    str(int(args.max_gaussians)),
+                    "--eval.no-enable",
+                    "--viewer.disable-viewer",
                 ]
                 print(f"[main] 3DGS train argv: {shlex.join(train_argv)}", flush=True)
                 prev_argv = sys.argv
@@ -694,6 +561,20 @@ def main(argv: list[str] | None = None) -> int:
             _record("train", "skipped", None, "disabled")
 
         print(f"[main] Done. Exported scene: {data_dir}", flush=True)
+
+        desktop = Path("/mnt/c/Users/15248/Desktop")
+        if desktop.is_dir():
+            ply_files = sorted((data_dir / "results").rglob("*.ply"))
+            if ply_files:
+                for ply in ply_files:
+                    dest = desktop / ply.name
+                    shutil.copy2(ply, dest)
+                    print(f"[main] Copied {ply.name} -> {dest}", flush=True)
+            else:
+                print("[main] No .ply files found to copy to Desktop.", flush=True)
+        else:
+            print(f"[main] Desktop not found, skipping copy: {desktop}", flush=True)
+
         pipeline_completed = True
         return 0
     except Exception as e:
